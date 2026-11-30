@@ -12,6 +12,7 @@ import {
   Share2,
   ArrowRight,
 } from "lucide-react";
+import NewsHero from "@/components/articles/NewsHero";
 
 interface Article {
   id: number;
@@ -20,6 +21,7 @@ interface Article {
   category: string;
   summary: string;
   coverImage: string;
+  coverImageMobile?: string | null;
   content: string;
   date: string;
   title_cn?: string | null;
@@ -137,29 +139,18 @@ export default function ArticleDetailCN({ slug }: Props) {
   const displayContent = article.content_cn || article.content;
 
   return (
-    <main className="w-full bg-white min-h-screen flex flex-col pt-20">
-      {/* --- HERO SECTION --- */}
-      <div className="relative w-full h-[60vh] md:h-[700px] bg-gray-900 overflow-hidden group">
-        <img
-          src={article.coverImage}
-          alt={displayTitle}
-          className="w-full h-full object-cover object-center transition-transform duration-1000 group-hover:scale-105"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent opacity-90"></div>
-
-        <div className="absolute inset-0 flex flex-col justify-end items-center text-center px-4 md:px-20 z-10 pb-16 md:pb-24">
-          <span className="bg-red-600 text-white px-4 py-1.5 text-xs md:text-sm font-bold rounded-full mb-6 uppercase tracking-wider shadow-lg border border-red-500/50 backdrop-blur-sm">
-            {article.category}
-          </span>
-          <h1 className="text-2xl md:text-4xl lg:text-5xl font-extrabold text-white leading-tight max-w-5xl drop-shadow-2xl mb-6">
-            {displayTitle}
-          </h1>
-          <div className="flex items-center gap-2 text-gray-300 text-sm md:text-base font-medium bg-black/30 px-4 py-2 rounded-full backdrop-blur-md border border-white/10">
-            <Calendar size={16} />
-            <span>{article.date}</span>
-          </div>
-        </div>
-      </div>
+    <main className="w-full bg-white min-h-screen flex flex-col pt-14 md:pt-20">
+      {/* --- HERO SECTION (same design as landing pages) --- */}
+      <NewsHero
+        lang="cn"
+        title={displayTitle}
+        summary={article.summary_cn || article.summary}
+        category={article.category}
+        date={article.date}
+        cover={article.coverImage}
+        coverMobile={article.coverImageMobile}
+        content={displayContent}
+      />
 
       {/* --- KONTEN ARTIKEL --- */}
       <div className="container mx-auto px-4 md:px-0 py-12 md:py-16 max-w-4xl">
