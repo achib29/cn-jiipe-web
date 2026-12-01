@@ -280,7 +280,7 @@ function FullHtmlIframe({ html, onHeadings }: { html: string; onHeadings?: (h: T
   const [iframeHeight, setIframeHeight] = useState(800);
 
   const srcdoc = React.useMemo(() => {
-    const resizeScript = '<script>\n(function(){\n  function widen(){\n    if(window.innerWidth<1024)return;\n    var target=Math.min(1150,window.innerWidth-80);\n    var els=document.querySelectorAll("body *");\n    for(var i=0;i<els.length;i++){\n      var el=els[i];\n      if(el.__widened)continue;\n      var cs=getComputedStyle(el);\n      var mw=parseFloat(cs.maxWidth);\n      if(!mw||mw<560||mw>1000)continue;\n      var r=el.getBoundingClientRect();\n      var gapL=r.left, gapR=window.innerWidth-r.right;\n      if(gapL>40&&gapR>40&&Math.abs(gapL-gapR)<120){\n        el.style.maxWidth=target+"px";\n        el.__widened=true;\n      }\n    }\n  }\n  function send(){\n    widen();\n    var h=Math.max(document.body.scrollHeight,document.documentElement.scrollHeight);\n    window.parent.postMessage({t:"__ifr",h:h},"*");\n  }\n  window.addEventListener("load",send);\n  window.addEventListener("resize",send);\n  if(window.ResizeObserver) new ResizeObserver(send).observe(document.body);\n  setTimeout(send,200);setTimeout(send,1000);setTimeout(send,3000);\n  document.addEventListener("click",function(e){\n    var a=e.target.closest?e.target.closest("a"):null;\n    if(!a)return;var href=a.getAttribute("href")||"";\n    // Bridge analytics: GA/GTM live in the parent document and cannot observe\n    // clicks inside this iframe, so forward them and let the parent fire the event.\n    var ev=a.getAttribute("data-track");\n    if(!ev){\n      if(/\\\\.pdf($|\\\\?)/i.test(href)) ev="download_brochure";\n      else if(href.charAt(0)==="#") ev="cta_click";\n    }\n    if(ev){\n      window.parent.postMessage({t:"__track",event:ev,href:href,label:(a.textContent||"").trim().slice(0,100)},"*");\n    }\n    if(href&&href.charAt(0)==="#"){e.preventDefault();window.parent.postMessage({t:"__scroll",hash:href},"*");}\n  });\n})();\n<\/script>';
+    const resizeScript = '<script>\n(function(){\n  function widen(){\n    if(window.innerWidth<1024)return;\n    var target=Math.min(1150,window.innerWidth-80);\n    var els=document.querySelectorAll("body *");\n    for(var i=0;i<els.length;i++){\n      var el=els[i];\n      if(el.__widened)continue;\n      var cs=getComputedStyle(el);\n      var mw=parseFloat(cs.maxWidth);\n      if(!mw||mw<560||mw>1000)continue;\n      var r=el.getBoundingClientRect();\n      var gapL=r.left, gapR=window.innerWidth-r.right;\n      if(gapL>40&&gapR>40&&Math.abs(gapL-gapR)<120){\n        el.style.maxWidth=target+"px";\n        el.__widened=true;\n      }\n    }\n  }\n  function send(){\n    widen();\n    var h=Math.max(document.body.scrollHeight,document.documentElement.scrollHeight);\n    window.parent.postMessage({t:"__ifr",h:h},"*");\n  }\n  window.addEventListener("load",send);\n  window.addEventListener("resize",send);\n  if(window.ResizeObserver) new ResizeObserver(send).observe(document.body);\n  setTimeout(send,200);setTimeout(send,1000);setTimeout(send,3000);\n  document.addEventListener("click",function(e){\n    var a=e.target.closest?e.target.closest("a"):null;\n    if(!a)return;var href=a.getAttribute("href")||"";\n    // Bridge analytics: GA/GTM live in the parent document and cannot observe\n    // clicks inside this iframe, so forward them and let the parent fire the event.\n    var ev=a.getAttribute("data-track");\n    if(!ev){\n      if(/\\\\.pdf($|\\\\?)/i.test(href)) ev="download_brochure";\n      else if(href.charAt(0)==="#") ev="cta_click";\n    }\n    if(ev){\n      window.parent.postMessage({t:"__track",event:ev,href:href,label:(a.textContent||"").trim().slice(0,100),cvt:a.getAttribute("data-agl-cvt")||""},"*");\n    }\n    if(href&&href.charAt(0)==="#"){e.preventDefault();window.parent.postMessage({t:"__scroll",hash:href},"*");}\n  });\n})();\n<\/script>';
 
     const baseTag = '<base target="_parent">';
     const isFullDoc = /<!DOCTYPE|<html[\s>]/i.test(html);
@@ -318,7 +318,7 @@ function FullHtmlIframe({ html, onHeadings }: { html: string; onHeadings?: (h: T
         if (el) el.scrollIntoView({ behavior: 'smooth' });
       }
       if (e.data?.t === '__track') {
-        const { event, href, label } = e.data;
+        const { event, href, label, cvt } = e.data;
         const params = {
           link_url: href,
           link_text: label,
@@ -332,6 +332,11 @@ function FullHtmlIframe({ html, onHeadings }: { html: string; onHeadings?: (h: T
         // GTM dataLayer — lets tags/triggers be configured in the GTM container too
         (window as any).dataLayer = (window as any).dataLayer || [];
         (window as any).dataLayer.push({ event, ...params });
+        // Baidu Ads conversion (data-agl-cvt, e.g. brochure download = 6). fcagl.js only sees
+        // clicks in the parent document, so clicks forwarded from the iframe are pushed here.
+        if (cvt && (window as any)._agl && typeof (window as any)._agl.push === 'function') {
+          (window as any)._agl.push(['track', ['success', { t: Number(cvt) || cvt }]]);
+        }
         // Baidu Tongji (cn.jiipe.com)
         if ((window as any)._hmt) {
           (window as any)._hmt.push(['_trackEvent', 'article_body', event, href]);
