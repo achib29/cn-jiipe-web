@@ -46,6 +46,42 @@ function Toast({ type, message, onClose }: { type: "success" | "error"; message:
   );
 }
 
+// ─── ToC helpers (work for normal articles and full-HTML iframe content) ─────
+type TocItem = { id: string; text: string; level: number };
+
+function fullHtmlDoc(): Document | null {
+  const ifr = document.querySelector('iframe[data-fullhtml]') as HTMLIFrameElement | null;
+  try { return ifr?.contentDocument ?? null; } catch { return null; }
+}
+
+/** Absolute page Y of a heading, whether it lives in this document or in the full-HTML iframe. */
+function headingTop(id: string): number | null {
+  const el = document.getElementById(id);
+  if (el) return el.getBoundingClientRect().top + window.scrollY;
+  const ifr = document.querySelector('iframe[data-fullhtml]') as HTMLIFrameElement | null;
+  const inner = fullHtmlDoc()?.getElementById(id);
+  if (ifr && inner) return ifr.getBoundingClientRect().top + inner.getBoundingClientRect().top + window.scrollY;
+  return null;
+}
+
+function jumpTo(id: string) {
+  const y = headingTop(id);
+  if (y !== null) window.scrollTo({ top: Math.max(0, y - 80), behavior: 'smooth' });
+}
+
+/** Collect h2/h3 from the full-HTML iframe. Headings inside [data-toc="skip"] are left out. */
+function collectIframeHeadings(doc: Document): TocItem[] {
+  const out: TocItem[] = [];
+  doc.querySelectorAll('h2, h3').forEach((h, i) => {
+    if (h.closest('[data-toc="skip"]')) return;
+    const text = (h.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    if (!h.id) h.id = `toc-${i}`;
+    out.push({ id: h.id, text, level: h.tagName === 'H2' ? 2 : 3 });
+  });
+  return out;
+}
+
 // ─── Floating Sticky Nav ──────────────────────────────────────────────────────
 function StickyNav({ title, headings, activeId }: { title: string; headings: { id: string; text: string; level: number }[]; activeId: string }) {
   const [open, setOpen] = useState(false);
@@ -87,7 +123,7 @@ function StickyNav({ title, headings, activeId }: { title: string; headings: { i
                   <a
                     key={id}
                     href={`#${id}`}
-                    onClick={() => setOpen(false)}
+                    onClick={(e) => { e.preventDefault(); setOpen(false); jumpTo(id); }}
                     className={`block py-1.5 text-sm rounded transition-colors ${level === 3 ? "pl-4 text-gray-400 hover:text-gray-700" : "text-gray-600 hover:text-primary font-medium"} ${activeId === id ? "text-primary font-bold" : ""}`}
                   >
                     {text}
@@ -169,7 +205,7 @@ function SidebarToC({ headings, activeId, isOpen, setIsOpen }: { headings: { id:
             <li key={id}>
               <a
                 href={`#${id}`}
-                onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth" }); }}
+                onClick={(e) => { e.preventDefault(); jumpTo(id); }}
                 className={`flex items-center gap-2 py-1.5 text-[13px] rounded-lg px-2 transition-all ${level === 3 ? "pl-5 text-gray-400 hover:text-gray-600" : ""} ${activeId === id
                   ? "bg-primary/10 text-primary font-semibold"
                   : "text-gray-500 hover:text-gray-900 hover:bg-gray-100"
@@ -239,7 +275,7 @@ function FloatingCTA({ ctaLabel }: { ctaLabel: string }) {
 }
 
 // ─── Full HTML Iframe (custom HTML with <style>) ──────────────────────────
-function FullHtmlIframe({ html }: { html: string }) {
+function FullHtmlIframe({ html, onHeadings }: { html: string; onHeadings?: (h: TocItem[]) => void }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [iframeHeight, setIframeHeight] = useState(800);
 
@@ -260,9 +296,23 @@ function FullHtmlIframe({ html }: { html: string }) {
     return `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">${baseTag}</head><body style="margin:0;padding:0;">${html}${resizeScript}</body></html>`;
   }, [html]);
 
+  // The iframe can finish loading before React hydrates (onLoad missed), so headings
+  // are also (re)collected whenever the iframe reports its height.
+  const lastToc = useRef('');
+  const reportHeadings = React.useCallback(() => {
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc || !onHeadings) return;
+    const items = collectIframeHeadings(doc);
+    const key = JSON.stringify(items);
+    if (key !== lastToc.current) { lastToc.current = key; onHeadings(items); }
+  }, [onHeadings]);
+
   useEffect(() => {
     const handler = (e: MessageEvent) => {
-      if (e.data?.t === '__ifr') setIframeHeight(e.data.h);
+      if (e.data?.t === '__ifr') {
+        setIframeHeight(e.data.h);
+        reportHeadings();
+      }
       if (e.data?.t === '__scroll') {
         const el = document.querySelector(e.data.hash);
         if (el) el.scrollIntoView({ behavior: 'smooth' });
@@ -290,11 +340,13 @@ function FullHtmlIframe({ html }: { html: string }) {
     };
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
-  }, []);
+  }, [reportHeadings]);
 
   return (
     <iframe
       ref={iframeRef}
+      data-fullhtml=""
+      onLoad={reportHeadings}
       srcDoc={srcdoc}
       className="w-full border-0 block"
       style={{ height: `${iframeHeight}px`, overflow: 'hidden' }}
@@ -786,7 +838,9 @@ export default function ArticleLandingClient({ article, isFullHtml = false }: { 
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [copied, setCopied] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(!isFullHtml);
+  const [iframeHeadings, setIframeHeadings] = useState<TocItem[]>([]);
+  const [showFloatToc, setShowFloatToc] = useState(false);
 
   const title = article.title_cn || article.title;
   const summary = article.summary_cn || article.summary;
@@ -808,6 +862,7 @@ export default function ArticleLandingClient({ article, isFullHtml = false }: { 
     }
     return matches;
   }, [content]);
+  const tocHeadings = isFullHtml ? iframeHeadings : headings;
 
 
   // Reading progress + scroll tracking
@@ -816,15 +871,21 @@ export default function ArticleLandingClient({ article, isFullHtml = false }: { 
       setShowScrollTop(window.scrollY > 600);
       const scrollPos = window.scrollY + 120;
       let current = "";
-      headings.forEach(({ id }) => {
-        const el = document.getElementById(id);
-        if (el && el.offsetTop <= scrollPos) current = id;
+      tocHeadings.forEach(({ id }) => {
+        const y = headingTop(id);
+        if (y !== null && y <= scrollPos) current = id;
       });
       setActiveId(current);
+      if (isFullHtml) {
+        const ifr = document.querySelector('iframe[data-fullhtml]') as HTMLIFrameElement | null;
+        const r = ifr?.getBoundingClientRect();
+        setShowFloatToc(!!r && r.top < 140 && r.bottom > 240);
+      }
     };
+    handleScroll();
     window.addEventListener("scroll", handleScroll, { passive: true });
     return () => window.removeEventListener("scroll", handleScroll);
-  }, [headings]);
+  }, [tocHeadings, isFullHtml]);
 
   const copyLink = () => {
     navigator.clipboard.writeText(window.location.href);
@@ -904,7 +965,7 @@ export default function ArticleLandingClient({ article, isFullHtml = false }: { 
       `}</style>
 
       <ReadingProgress />
-      <StickyNav title={title} headings={headings} activeId={activeId} />
+      <StickyNav title={title} headings={tocHeadings} activeId={activeId} />
       <FloatingCTA ctaLabel={ctaLabel} />
 
       {/* ── HERO ────────────────────────────────────────────────────────────── */}
@@ -986,7 +1047,15 @@ export default function ArticleLandingClient({ article, isFullHtml = false }: { 
 
       {/* ── ARTICLE BODY ────────────────────────────────────────────────────── */}
       {isFullHtml ? (
-        <FullHtmlIframe html={content} />
+        <>
+          <FullHtmlIframe html={content} onHeadings={setIframeHeadings} />
+          {/* Floating ToC for full-HTML pages (the content spans the full width, so no sidebar column) */}
+          {showFloatToc && tocHeadings.length > 0 && (
+            <div className={`hidden min-[1400px]:block fixed left-3 top-20 z-40 [&_nav>div]:!bg-white ${sidebarOpen ? 'w-64 drop-shadow-xl' : 'w-12'}`}>
+              <SidebarToC headings={tocHeadings} activeId={activeId} isOpen={sidebarOpen} setIsOpen={setSidebarOpen} />
+            </div>
+          )}
+        </>
       ) : (
       <div className="bg-white article-mobile-pad">
         <div className="max-w-7xl mx-auto px-4 max-sm:px-6 md:px-8 py-16">
