@@ -238,6 +238,73 @@ function FloatingCTA({ ctaLabel }: { ctaLabel: string }) {
   );
 }
 
+// ─── Full HTML Iframe (custom HTML with <style>) ──────────────────────────
+function FullHtmlIframe({ html }: { html: string }) {
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [iframeHeight, setIframeHeight] = useState(800);
+
+  const srcdoc = React.useMemo(() => {
+    const resizeScript = '<script>\n(function(){\n  function widen(){\n    if(window.innerWidth<1024)return;\n    var target=Math.min(1150,window.innerWidth-80);\n    var els=document.querySelectorAll("body *");\n    for(var i=0;i<els.length;i++){\n      var el=els[i];\n      if(el.__widened)continue;\n      var cs=getComputedStyle(el);\n      var mw=parseFloat(cs.maxWidth);\n      if(!mw||mw<560||mw>1000)continue;\n      var r=el.getBoundingClientRect();\n      var gapL=r.left, gapR=window.innerWidth-r.right;\n      if(gapL>40&&gapR>40&&Math.abs(gapL-gapR)<120){\n        el.style.maxWidth=target+"px";\n        el.__widened=true;\n      }\n    }\n  }\n  function send(){\n    widen();\n    var h=Math.max(document.body.scrollHeight,document.documentElement.scrollHeight);\n    window.parent.postMessage({t:"__ifr",h:h},"*");\n  }\n  window.addEventListener("load",send);\n  window.addEventListener("resize",send);\n  if(window.ResizeObserver) new ResizeObserver(send).observe(document.body);\n  setTimeout(send,200);setTimeout(send,1000);setTimeout(send,3000);\n  document.addEventListener("click",function(e){\n    var a=e.target.closest?e.target.closest("a"):null;\n    if(!a)return;var href=a.getAttribute("href")||"";\n    // Bridge analytics: GA/GTM live in the parent document and cannot observe\n    // clicks inside this iframe, so forward them and let the parent fire the event.\n    var ev=a.getAttribute("data-track");\n    if(!ev){\n      if(/\\\\.pdf($|\\\\?)/i.test(href)) ev="download_brochure";\n      else if(href.charAt(0)==="#") ev="cta_click";\n    }\n    if(ev){\n      window.parent.postMessage({t:"__track",event:ev,href:href,label:(a.textContent||"").trim().slice(0,100)},"*");\n    }\n    if(href&&href.charAt(0)==="#"){e.preventDefault();window.parent.postMessage({t:"__scroll",hash:href},"*");}\n  });\n})();\n<\/script>';
+
+    const baseTag = '<base target="_parent">';
+    const isFullDoc = /<!DOCTYPE|<html[\s>]/i.test(html);
+
+    if (isFullDoc) {
+      let doc = html;
+      if (/<head[\s>]/i.test(doc)) doc = doc.replace(/(<head[^>]*>)/i, `$1\n${baseTag}`);
+      if (/<\/body>/i.test(doc)) doc = doc.replace(/<\/body>/i, `${resizeScript}\n</body>`);
+      else doc += resizeScript;
+      return doc;
+    }
+
+    return `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">${baseTag}</head><body style="margin:0;padding:0;">${html}${resizeScript}</body></html>`;
+  }, [html]);
+
+  useEffect(() => {
+    const handler = (e: MessageEvent) => {
+      if (e.data?.t === '__ifr') setIframeHeight(e.data.h);
+      if (e.data?.t === '__scroll') {
+        const el = document.querySelector(e.data.hash);
+        if (el) el.scrollIntoView({ behavior: 'smooth' });
+      }
+      if (e.data?.t === '__track') {
+        const { event, href, label } = e.data;
+        const params = {
+          link_url: href,
+          link_text: label,
+          location: 'article_body',
+          page_path: typeof window !== 'undefined' ? window.location.pathname : '',
+        };
+        // GA4 (direct gtag tag)
+        if (typeof (window as any).gtag === 'function') {
+          (window as any).gtag('event', event, params);
+        }
+        // GTM dataLayer — lets tags/triggers be configured in the GTM container too
+        (window as any).dataLayer = (window as any).dataLayer || [];
+        (window as any).dataLayer.push({ event, ...params });
+        // Baidu Tongji (cn.jiipe.com)
+        if ((window as any)._hmt) {
+          (window as any)._hmt.push(['_trackEvent', 'article_body', event, href]);
+        }
+      }
+    };
+    window.addEventListener('message', handler);
+    return () => window.removeEventListener('message', handler);
+  }, []);
+
+  return (
+    <iframe
+      ref={iframeRef}
+      srcDoc={srcdoc}
+      className="w-full border-0 block"
+      style={{ height: `${iframeHeight}px`, overflow: 'hidden' }}
+      sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-downloads allow-top-navigation-by-user-activation"
+      title="Article Content"
+      scrolling="no"
+    />
+  );
+}
+
 // ─── Rich Content ─────────────────────────────────────────────────────────────
 function RichContent({ html }: { html: string }) {
   // Process the HTML to ensure any brochure links have the tracking attributes natively
@@ -714,7 +781,7 @@ function ArticleRFIForm() {
 }
 
 // ─── Main Landing Page ────────────────────────────────────────────────────────
-export default function ArticleLandingClient({ article }: { article: Article }) {
+export default function ArticleLandingClient({ article, isFullHtml = false }: { article: Article; isFullHtml?: boolean }) {
   const [activeId, setActiveId] = useState("");
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -918,6 +985,9 @@ export default function ArticleLandingClient({ article }: { article: Article }) 
       </header>
 
       {/* ── ARTICLE BODY ────────────────────────────────────────────────────── */}
+      {isFullHtml ? (
+        <FullHtmlIframe html={content} />
+      ) : (
       <div className="bg-white article-mobile-pad">
         <div className="max-w-7xl mx-auto px-4 max-sm:px-6 md:px-8 py-16">
           <div className="flex gap-8 lg:gap-14">
@@ -967,6 +1037,7 @@ export default function ArticleLandingClient({ article }: { article: Article }) 
           </div>
         </div>
       </div>
+      )}
 
       {/* ── RFI FORM ─────────────────────────────────────────────────────────── */}
       <ArticleRFIForm />
