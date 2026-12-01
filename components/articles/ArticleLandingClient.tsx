@@ -46,6 +46,42 @@ function Toast({ type, message, onClose }: { type: "success" | "error"; message:
   );
 }
 
+// ─── ToC helpers (work for normal articles and full-HTML iframe content) ─────
+type TocItem = { id: string; text: string; level: number };
+
+function fullHtmlDoc(): Document | null {
+  const ifr = document.querySelector('iframe[data-fullhtml]') as HTMLIFrameElement | null;
+  try { return ifr?.contentDocument ?? null; } catch { return null; }
+}
+
+/** Absolute page Y of a heading, whether it lives in this document or in the full-HTML iframe. */
+function headingTop(id: string): number | null {
+  const el = document.getElementById(id);
+  if (el) return el.getBoundingClientRect().top + window.scrollY;
+  const ifr = document.querySelector('iframe[data-fullhtml]') as HTMLIFrameElement | null;
+  const inner = fullHtmlDoc()?.getElementById(id);
+  if (ifr && inner) return ifr.getBoundingClientRect().top + inner.getBoundingClientRect().top + window.scrollY;
+  return null;
+}
+
+function jumpTo(id: string) {
+  const y = headingTop(id);
+  if (y !== null) window.scrollTo({ top: Math.max(0, y - 80), behavior: 'smooth' });
+}
+
+/** Collect h2/h3 from the full-HTML iframe. Headings inside [data-toc="skip"] are left out. */
+function collectIframeHeadings(doc: Document): TocItem[] {
+  const out: TocItem[] = [];
+  doc.querySelectorAll('h2, h3').forEach((h, i) => {
+    if (h.closest('[data-toc="skip"]')) return;
+    const text = (h.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    if (!h.id) h.id = `toc-${i}`;
+    out.push({ id: h.id, text, level: h.tagName === 'H2' ? 2 : 3 });
+  });
+  return out;
+}
+
 // ─── Floating Sticky Nav ──────────────────────────────────────────────────────
 function StickyNav({ title, headings, activeId }: { title: string; headings: { id: string; text: string; level: number }[]; activeId: string }) {
   const [open, setOpen] = useState(false);
@@ -87,7 +123,7 @@ function StickyNav({ title, headings, activeId }: { title: string; headings: { i
                   <a
                     key={id}
                     href={`#${id}`}
-                    onClick={() => setOpen(false)}
+                    onClick={(e) => { e.preventDefault(); setOpen(false); jumpTo(id); }}
                     className={`block py-1.5 text-sm rounded transition-colors ${level === 3 ? "pl-4 text-gray-400 hover:text-gray-700" : "text-gray-600 hover:text-primary font-medium"} ${activeId === id ? "text-primary font-bold" : ""}`}
                   >
                     {text}
@@ -169,7 +205,7 @@ function SidebarToC({ headings, activeId, isOpen, setIsOpen }: { headings: { id:
             <li key={id}>
               <a
                 href={`#${id}`}
-                onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth" }); }}
+                onClick={(e) => { e.preventDefault(); jumpTo(id); }}
                 className={`flex items-center gap-2 py-1.5 text-[13px] rounded-lg px-2 transition-all ${level === 3 ? "pl-5 text-gray-400 hover:text-gray-600" : ""} ${activeId === id
                   ? "bg-primary/10 text-primary font-semibold"
                   : "text-gray-500 hover:text-gray-900 hover:bg-gray-100"
@@ -235,6 +271,89 @@ function FloatingCTA({ ctaLabel }: { ctaLabel: string }) {
         </a>
       </div>
     </>
+  );
+}
+
+// ─── Full HTML Iframe (custom HTML with <style>) ──────────────────────────
+function FullHtmlIframe({ html, onHeadings }: { html: string; onHeadings?: (h: TocItem[]) => void }) {
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [iframeHeight, setIframeHeight] = useState(800);
+
+  const srcdoc = React.useMemo(() => {
+    const resizeScript = '<script>\n(function(){\n  function widen(){\n    if(window.innerWidth<1024)return;\n    var target=Math.min(1150,window.innerWidth-80);\n    var els=document.querySelectorAll("body *");\n    for(var i=0;i<els.length;i++){\n      var el=els[i];\n      if(el.__widened)continue;\n      var cs=getComputedStyle(el);\n      var mw=parseFloat(cs.maxWidth);\n      if(!mw||mw<560||mw>1000)continue;\n      var r=el.getBoundingClientRect();\n      var gapL=r.left, gapR=window.innerWidth-r.right;\n      if(gapL>40&&gapR>40&&Math.abs(gapL-gapR)<120){\n        el.style.maxWidth=target+"px";\n        el.__widened=true;\n      }\n    }\n  }\n  function send(){\n    widen();\n    var h=Math.max(document.body.scrollHeight,document.documentElement.scrollHeight);\n    window.parent.postMessage({t:"__ifr",h:h},"*");\n  }\n  window.addEventListener("load",send);\n  window.addEventListener("resize",send);\n  if(window.ResizeObserver) new ResizeObserver(send).observe(document.body);\n  setTimeout(send,200);setTimeout(send,1000);setTimeout(send,3000);\n  document.addEventListener("click",function(e){\n    var a=e.target.closest?e.target.closest("a"):null;\n    if(!a)return;var href=a.getAttribute("href")||"";\n    // Bridge analytics: GA/GTM live in the parent document and cannot observe\n    // clicks inside this iframe, so forward them and let the parent fire the event.\n    var ev=a.getAttribute("data-track");\n    if(!ev){\n      if(/\\\\.pdf($|\\\\?)/i.test(href)) ev="download_brochure";\n      else if(href.charAt(0)==="#") ev="cta_click";\n    }\n    if(ev){\n      window.parent.postMessage({t:"__track",event:ev,href:href,label:(a.textContent||"").trim().slice(0,100)},"*");\n    }\n    if(href&&href.charAt(0)==="#"){e.preventDefault();window.parent.postMessage({t:"__scroll",hash:href},"*");}\n  });\n})();\n<\/script>';
+
+    const baseTag = '<base target="_parent">';
+    const isFullDoc = /<!DOCTYPE|<html[\s>]/i.test(html);
+
+    if (isFullDoc) {
+      let doc = html;
+      if (/<head[\s>]/i.test(doc)) doc = doc.replace(/(<head[^>]*>)/i, `$1\n${baseTag}`);
+      if (/<\/body>/i.test(doc)) doc = doc.replace(/<\/body>/i, `${resizeScript}\n</body>`);
+      else doc += resizeScript;
+      return doc;
+    }
+
+    return `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">${baseTag}</head><body style="margin:0;padding:0;">${html}${resizeScript}</body></html>`;
+  }, [html]);
+
+  // The iframe can finish loading before React hydrates (onLoad missed), so headings
+  // are also (re)collected whenever the iframe reports its height.
+  const lastToc = useRef('');
+  const reportHeadings = React.useCallback(() => {
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc || !onHeadings) return;
+    const items = collectIframeHeadings(doc);
+    const key = JSON.stringify(items);
+    if (key !== lastToc.current) { lastToc.current = key; onHeadings(items); }
+  }, [onHeadings]);
+
+  useEffect(() => {
+    const handler = (e: MessageEvent) => {
+      if (e.data?.t === '__ifr') {
+        setIframeHeight(e.data.h);
+        reportHeadings();
+      }
+      if (e.data?.t === '__scroll') {
+        const el = document.querySelector(e.data.hash);
+        if (el) el.scrollIntoView({ behavior: 'smooth' });
+      }
+      if (e.data?.t === '__track') {
+        const { event, href, label } = e.data;
+        const params = {
+          link_url: href,
+          link_text: label,
+          location: 'article_body',
+          page_path: typeof window !== 'undefined' ? window.location.pathname : '',
+        };
+        // GA4 (direct gtag tag)
+        if (typeof (window as any).gtag === 'function') {
+          (window as any).gtag('event', event, params);
+        }
+        // GTM dataLayer — lets tags/triggers be configured in the GTM container too
+        (window as any).dataLayer = (window as any).dataLayer || [];
+        (window as any).dataLayer.push({ event, ...params });
+        // Baidu Tongji (cn.jiipe.com)
+        if ((window as any)._hmt) {
+          (window as any)._hmt.push(['_trackEvent', 'article_body', event, href]);
+        }
+      }
+    };
+    window.addEventListener('message', handler);
+    return () => window.removeEventListener('message', handler);
+  }, [reportHeadings]);
+
+  return (
+    <iframe
+      ref={iframeRef}
+      data-fullhtml=""
+      onLoad={reportHeadings}
+      srcDoc={srcdoc}
+      className="w-full border-0 block"
+      style={{ height: `${iframeHeight}px`, overflow: 'hidden' }}
+      sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-downloads allow-top-navigation-by-user-activation"
+      title="Article Content"
+      scrolling="no"
+    />
   );
 }
 
@@ -714,12 +833,14 @@ function ArticleRFIForm() {
 }
 
 // ─── Main Landing Page ────────────────────────────────────────────────────────
-export default function ArticleLandingClient({ article }: { article: Article }) {
+export default function ArticleLandingClient({ article, isFullHtml = false }: { article: Article; isFullHtml?: boolean }) {
   const [activeId, setActiveId] = useState("");
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [copied, setCopied] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(!isFullHtml);
+  const [iframeHeadings, setIframeHeadings] = useState<TocItem[]>([]);
+  const [showFloatToc, setShowFloatToc] = useState(false);
 
   const title = article.title_cn || article.title;
   const summary = article.summary_cn || article.summary;
@@ -741,6 +862,7 @@ export default function ArticleLandingClient({ article }: { article: Article }) 
     }
     return matches;
   }, [content]);
+  const tocHeadings = isFullHtml ? iframeHeadings : headings;
 
 
   // Reading progress + scroll tracking
@@ -749,15 +871,21 @@ export default function ArticleLandingClient({ article }: { article: Article }) 
       setShowScrollTop(window.scrollY > 600);
       const scrollPos = window.scrollY + 120;
       let current = "";
-      headings.forEach(({ id }) => {
-        const el = document.getElementById(id);
-        if (el && el.offsetTop <= scrollPos) current = id;
+      tocHeadings.forEach(({ id }) => {
+        const y = headingTop(id);
+        if (y !== null && y <= scrollPos) current = id;
       });
       setActiveId(current);
+      if (isFullHtml) {
+        const ifr = document.querySelector('iframe[data-fullhtml]') as HTMLIFrameElement | null;
+        const r = ifr?.getBoundingClientRect();
+        setShowFloatToc(!!r && r.top < 140 && r.bottom > 240);
+      }
     };
+    handleScroll();
     window.addEventListener("scroll", handleScroll, { passive: true });
     return () => window.removeEventListener("scroll", handleScroll);
-  }, [headings]);
+  }, [tocHeadings, isFullHtml]);
 
   const copyLink = () => {
     navigator.clipboard.writeText(window.location.href);
@@ -837,7 +965,7 @@ export default function ArticleLandingClient({ article }: { article: Article }) 
       `}</style>
 
       <ReadingProgress />
-      <StickyNav title={title} headings={headings} activeId={activeId} />
+      <StickyNav title={title} headings={tocHeadings} activeId={activeId} />
       <FloatingCTA ctaLabel={ctaLabel} />
 
       {/* ── HERO ────────────────────────────────────────────────────────────── */}
@@ -918,6 +1046,17 @@ export default function ArticleLandingClient({ article }: { article: Article }) 
       </header>
 
       {/* ── ARTICLE BODY ────────────────────────────────────────────────────── */}
+      {isFullHtml ? (
+        <>
+          <FullHtmlIframe html={content} onHeadings={setIframeHeadings} />
+          {/* Floating ToC for full-HTML pages (the content spans the full width, so no sidebar column) */}
+          {showFloatToc && tocHeadings.length > 0 && (
+            <div className={`hidden min-[1400px]:block fixed left-3 top-20 z-40 [&_nav>div]:!bg-white ${sidebarOpen ? 'w-64 drop-shadow-xl' : 'w-12'}`}>
+              <SidebarToC headings={tocHeadings} activeId={activeId} isOpen={sidebarOpen} setIsOpen={setSidebarOpen} />
+            </div>
+          )}
+        </>
+      ) : (
       <div className="bg-white article-mobile-pad">
         <div className="max-w-7xl mx-auto px-4 max-sm:px-6 md:px-8 py-16">
           <div className="flex gap-8 lg:gap-14">
@@ -967,6 +1106,7 @@ export default function ArticleLandingClient({ article }: { article: Article }) 
           </div>
         </div>
       </div>
+      )}
 
       {/* ── RFI FORM ─────────────────────────────────────────────────────────── */}
       <ArticleRFIForm />

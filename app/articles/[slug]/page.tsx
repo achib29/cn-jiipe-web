@@ -110,8 +110,15 @@ export default async function ArticleSlugPage({ params }: { params: { slug: stri
   if (!article) notFound();
 
   // Pre-process heading IDs server-side to avoid hydration mismatch
-  const processedContent = injectHeadingIds(article.content || '');
-  const processedContentCn = article.content_cn ? injectHeadingIds(article.content_cn) : null;
+  // The CN site renders content_cn (falls back to content). Full custom HTML
+  // (own <style> or a full document) is rendered in an isolated iframe, same as
+  // en.jiipe.com, so site CSS cannot leak in and its <script> tags run.
+  const shown = article.content_cn || article.content || '';
+  const isFullHtml = /<style[\s>]/i.test(shown) || /<!DOCTYPE/i.test(shown);
+  const processedContent = isFullHtml ? (article.content || '') : injectHeadingIds(article.content || '');
+  const processedContentCn = article.content_cn
+    ? (isFullHtml ? article.content_cn : injectHeadingIds(article.content_cn))
+    : null;
 
   return (
     <ArticleLandingClient
@@ -120,6 +127,7 @@ export default async function ArticleSlugPage({ params }: { params: { slug: stri
         content: processedContent,
         content_cn: processedContentCn,
       }}
+      isFullHtml={isFullHtml}
     />
   );
 }
